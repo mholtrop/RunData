@@ -130,6 +130,10 @@ class RunData:
 
         self.Current_Channel = "scaler_calc1b"  # Mya Channel for the current from FCUP.
         self.LiveTime_Channel = "B_DAQ_HPS:TS:livetime"  # Mya Channel for the livetime.
+
+        # Settings for the "beam fully on" average current, see beam_on_current().
+        self.beam_off_threshold = 1.0          # nA. Below this the beam is considered off.
+        self.beam_on_fraction_of_ref = 0.8     # Beam is "fully on" above this fraction of the run's typical current.
         self._db = None
         self._session = None
 
@@ -769,6 +773,67 @@ class RunData:
         self.All_Runs.set_index('number', inplace=True)
         return num_runs
 
+    def beam_on_current(self, current, start, end):
+        """Compute the average beam current while the beam was fully on, i.e. not off, tripped, or ramping.
+
+        Arguments:
+            current - Mya DataFrame with columns 'ms' and 'value' (nA), as returned by MyaData.get() in 'event'
+                      mode. Each value holds until the next sample, so all averages are weighted by time,
+                      not by the number of samples (Mya records many samples during ramps, few when stable).
+            start, end - Run start and end time. Samples are clipped to [start, end].
+
+        Method:
+            1. Reference current I_ref = time-weighted median of the samples above self.beam_off_threshold.
+               The median is not pulled down by trips and ramps, and adapts to each run's nominal current.
+            2. Beam is "fully on" where I > self.beam_on_fraction_of_ref * I_ref.
+            3. Return the time-weighted average of the current over the fully-on periods.
+
+        Returns: (avg_current_beam_on [nA], I_ref [nA], beam_on_time [s], beam_on_fraction)
+                 avg and I_ref are NaN if the beam was never on; time and fraction are then 0.
+        """
+        no_beam = (np.nan, np.nan, 0., 0.)
+        if current is None or len(current) == 0:
+            return no_beam
+
+        ms = current["ms"].to_numpy(dtype=float)
+        val = np.nan_to_num(current["value"].to_numpy(dtype=float), nan=0.)  # No data counts as beam off.
+        order = np.argsort(ms, kind="stable")
+        ms, val = ms[order], val[order]
+
+        # Mya 'ms' stamps are wall-clock (server) time treated as UTC, the same convention as the naive
+        # start/end times, so convert those the same way (do NOT use .timestamp(), which uses the local timezone).
+        t_start = pd.Timestamp(start).value / 1e6
+        t_end = pd.Timestamp(end).value / 1e6
+        if t_end <= t_start:
+            return no_beam
+
+        # Each sample holds its value until the next sample (or the end of the run). Clip to the run period.
+        seg_start = np.clip(ms, t_start, t_end)
+        seg_end = np.clip(np.append(ms[1:], t_end), t_start, t_end)
+        dt = seg_end - seg_start
+        total = t_end - max(t_start, ms[0])   # Time covered by data.
+        if total <= 0:
+            return no_beam
+
+        beam = (val > self.beam_off_threshold) & (dt > 0)
+        if not np.any(beam):
+            return no_beam
+
+        # Time-weighted median of the beam-on samples is the reference "full beam" current.
+        v_on, w_on = val[beam], dt[beam]
+        sort = np.argsort(v_on)
+        v_on, w_on = v_on[sort], w_on[sort]
+        cum_w = np.cumsum(w_on)
+        i_ref = v_on[min(np.searchsorted(cum_w, 0.5 * cum_w[-1]), len(v_on) - 1)]
+
+        full_on = (val > self.beam_on_fraction_of_ref * i_ref) & (dt > 0)
+        t_on = dt[full_on].sum()
+        if t_on <= 0:
+            return np.nan, i_ref, 0., 0.
+
+        i_on = (val[full_on] * dt[full_on]).sum() / t_on
+        return i_on, i_ref, t_on / 1000., t_on / total
+
     def add_current_cor(self, runnumber, override=False, current_channel=None, livetime_channel=None):
         """Add the livetime corrected charge and luminosity for a run to the pandas DataFrame.
         for that run.
@@ -788,7 +853,9 @@ class RunData:
             if current_channel in self.All_Runs.keys():
                 # print(f"add_current_cor: {runnumber} {current_channel} = "
                 #       f"{self.All_Runs.loc[runnumber, current_channel]}")
-                if not np.isnan(self.All_Runs.loc[runnumber, current_channel]):
+                if not np.isnan(self.All_Runs.loc[runnumber, current_channel]) and \
+                        "beam_on_fraction" in self.All_Runs.keys() and \
+                        not np.isnan(self.All_Runs.loc[runnumber, "beam_on_fraction"]):
                     return
 
         if self.debug > 4:
@@ -836,6 +903,16 @@ class RunData:
             curr_correction = self.beam_aten_corr(runnumber)
             # Applying the correction
             current['value'] *= curr_correction
+
+        #
+        # Average beam current while the beam was fully on (raw current, i.e. not livetime corrected).
+        #
+        i_on, i_ref, t_on, f_on = self.beam_on_current(current, self.All_Runs.loc[runnumber, "start_time"],
+                                                       self.All_Runs.loc[runnumber, "end_time"])
+        self.All_Runs.loc[runnumber, "beam_current_on"] = i_on    # nA, average while beam fully on.
+        self.All_Runs.loc[runnumber, "beam_current_ref"] = i_ref  # nA, the run's typical (median) beam-on current.
+        self.All_Runs.loc[runnumber, "beam_on_time"] = t_on       # s, time with beam fully on.
+        self.All_Runs.loc[runnumber, "beam_on_fraction"] = f_on   # Fraction of the run with beam fully on.
 
         #
         # The sampling of the current and live_time are NOT guaranteed to be the same.

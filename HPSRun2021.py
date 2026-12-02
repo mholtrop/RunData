@@ -106,6 +106,12 @@ def compute_plot_runs(targets, run_config, date_min=None, date_max=None, data=No
                      f"Lumi: {runs.loc[r, 'luminosity']:6.2f} 1/pb<br />"
                      f"<Rate>:{runs.loc[r, 'event_rate']:6.2f}kHz<br />"
                      for r in runs.index]
+    if "beam_current_on" in runs.columns:
+        # Average current while the beam was fully on (see RunData.beam_on_current), and how much of the run that was.
+        runs["hover"] = [runs.loc[r, "hover"] +
+                         f"<I> beam on: {runs.loc[r, 'beam_current_on']:5.1f} nA "
+                         f"({100 * runs.loc[r, 'beam_on_fraction']:3.0f}% of run)<br />"
+                         for r in runs.index]
     return runs, starts, ends
 
 def used_triggers():
@@ -261,6 +267,7 @@ def main(argv=None):
         columns = ['start_time', 'end_time', 'target', 'run_config', 'selected', 'event_count',
                    'megabyte_count', 'evio_files_count',
                    'sum_event_count', 'B_DAQ_HPS:TS:livetime', 'charge', 'sum_charge', 'luminosity', 'sum_lumi',
+                   'beam_current_on', 'beam_on_fraction', 'beam_on_time',
                    'operators', 'user_comment']
         for c in list(columns):  # Iterate over a copy, since we remove items from columns.
             if c not in excel_data.keys():
