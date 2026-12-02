@@ -80,6 +80,9 @@ except ImportError:
 import numpy as np
 from .MyaData import MyaData
 
+# np.trapz was removed in NumPy 2.0 in favor of np.trapezoid. Support both.
+_trapezoid = getattr(np, 'trapezoid', None) or getattr(np, 'trapz')
+
 import warnings
 warnings.filterwarnings("ignore", 'This pattern has match groups')   # Turn off the warning for regex with () in it.
 
@@ -508,7 +511,7 @@ class RunData:
         num_runs_cache = self._cache_get_runs(start, end, min_event)  # Get whatever we have in the cache already.
 
         if self._db is None:  # No DB so we are done
-            if len(self.All_Runs):
+            if self.All_Runs is not None and len(self.All_Runs):
                 return len(self.All_Runs)
             else:
                 return 0
@@ -863,9 +866,9 @@ class RunData:
         # If we want mC instead of Coulombs, the factor is 1e-12*1e3 = 1e-9
         #
 
-        self.All_Runs.loc[runnumber, current_channel] = np.trapz(current.value, current.ms) * 1e-9  # mC
-        self.All_Runs.loc[runnumber, livetime_channel] = np.trapz(live_time.value, live_time.ms)
-        self.All_Runs.loc[runnumber, current_channel+"_corr"] = np.trapz(current_corr, current.ms) * 1e-9  # mC
+        self.All_Runs.loc[runnumber, current_channel] = _trapezoid(current.value, current.ms) * 1e-9  # mC
+        self.All_Runs.loc[runnumber, livetime_channel] = _trapezoid(live_time.value, live_time.ms)
+        self.All_Runs.loc[runnumber, current_channel+"_corr"] = _trapezoid(current_corr, current.ms) * 1e-9  # mC
         self.All_Runs.loc[runnumber, "charge"] = self.All_Runs.loc[runnumber, current_channel+"_corr"]
         # self._Mya_cache[runnumber] = pd.DataFrame({"time":current.time,"current":current.value,
         #          "live_time":live_time_corr,"current_cor":current_corr})
@@ -915,7 +918,7 @@ class RunData:
         else:
             # Even if there are no good runs, make sure that the "charge" column is in the table!
             # This ensure that when you write to DB the charge column exsists.
-            self.All_Runs.loc[:, "charge"] = np.NaN
+            self.All_Runs.loc[:, "charge"] = np.nan
 
     def select_good_runs(self):
         """Select the runs that have the selection criteria of Production_run_type

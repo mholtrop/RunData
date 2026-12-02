@@ -17,7 +17,7 @@ try:
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
     import plotly.io as pio
-    import chart_studio.plotly as charts
+ #   import chart_studio.plotly as charts
 
     pio.renderers.default = "browser"
     pio.templates.default = "plotly_white"
@@ -87,7 +87,7 @@ def compute_plot_runs(targets, run_config, date_min=None, date_max=None, data=No
     # print("Compute data for plots.")
 
     runs = data.All_Runs.loc[data.list_selected_runs(targets=targets, run_config=run_config,
-                                                     date_min=date_min, date_max=date_max)]
+                                                     date_min=date_min, date_max=date_max)].copy()
 
     starts = runs["start_time"]
     ends = runs["end_time"]
@@ -148,12 +148,12 @@ def setup_rundata_structures(data, date_from=None, date_to=None):
     min_event_count = 10000000  # Runs with at least 10M events.
     #    start_time = datatime(2019, 7, 17, 0, 0)  # Very start of run
     if date_from is not None:
-        start_time = datetime.strptime(args.date_from, '%Y,%m,%d')
+        start_time = datetime.strptime(date_from, '%Y,%m,%d')
     else:
         start_time = datetime(2021, 9, 9, 0, 0)
 
     if date_to is not None:
-        end_time = datetime.strptime(args.date_to, '%Y,%m,%d')
+        end_time = datetime.strptime(date_to, '%Y,%m,%d')
     else:
         end_time = datetime(2021, 11, 5, 8, 11)
         # end_time = datetime.now()
@@ -174,9 +174,9 @@ def setup_plot_structures(data):
     plot_runs2, starts2, ends2 = compute_plot_runs(targets=targets, run_config=data.Good_triggers,
                                                    date_min=End_1pass_running, data=data)
 
-    plot_runs = plot_runs1.append(plot_runs2)
-    starts = starts1.append(starts2)
-    ends = ends1.append(ends2)
+    plot_runs = pd.concat([plot_runs1, plot_runs2])
+    starts = pd.concat([starts1, starts2])
+    ends = pd.concat([ends1, ends2])
 
     plot_runs_1pass, starts_1pass, ends_1pass = compute_plot_runs(targets=targets, run_config=data.Good_triggers,
                                                                   date_min=Start_1pass_running,
@@ -212,7 +212,7 @@ def main(argv=None):
     parser.add_argument('-l', '--live', action="store_true", help="Show the live plotly plot.")
     parser.add_argument('-e', '--excel', action="store_true", help="Create the Excel table of the data")
     parser.add_argument('-c', '--charge', action="store_true", help="Make a plot of charge not luminosity.")
-    parser.add_argument('-C', '--chart', action="store_true", help="Put plot on plotly charts website.")
+#    parser.add_argument('-C', '--chart', action="store_true", help="Put plot on plotly charts website.")
     parser.add_argument('-f', '--date_from', type=str, help="Plot from date, eg '2021,07,03' ", default=None)
     parser.add_argument('-t', '--date_to', type=str, help="Plot to date, eg '2022,11,22' ", default=None)
 
@@ -251,7 +251,7 @@ def main(argv=None):
         else:
             end_time = datetime(2021, 11, 5, 8, 11)
 
-        print("Write new Excel table for all runs from {start_time} to {end_time}")
+        print(f"Write new Excel table for all runs from {start_time} to {end_time}")
         # runs = data.All_Runs.loc[data.list_selected_runs(targets='.*um W *', run_config=data.Good_triggers,
         #                                                  date_min=start_time, date_max=end_time)]
         # data.compute_cumulative_charge('.*um W *', runs=runs)
@@ -262,7 +262,7 @@ def main(argv=None):
                    'megabyte_count', 'evio_files_count',
                    'sum_event_count', 'B_DAQ_HPS:TS:livetime', 'charge', 'sum_charge', 'luminosity', 'sum_lumi',
                    'operators', 'user_comment']
-        for c in columns:
+        for c in list(columns):  # Iterate over a copy, since we remove items from columns.
             if c not in excel_data.keys():
                 print(f"{c} is not available.")
                 columns.remove(c)
@@ -293,11 +293,12 @@ def main(argv=None):
 
         if 'sum_charge_norm' in plot_runs.keys():
             sumcharge_norm = plot_runs.loc[:, "sum_charge_norm"]
+            plot_sumcharge_norm_t = [starts.iloc[0], ends.iloc[0]]
             plot_sumcharge_norm_v = [0, sumcharge_norm.iloc[0]]
         else:
             sumcharge_norm = [0]
-
-        plot_sumcharge_norm_t = plot_sumcharge_t
+            plot_sumcharge_norm_t = [0, 0]
+            plot_sumcharge_norm_v = [0, 0]
 
         for i in range(1, len(sumcharge_norm)):
             plot_sumcharge_norm_t.append(starts.iloc[i])
@@ -315,7 +316,7 @@ def main(argv=None):
                 st = plot_runs.loc[plot_runs["target"] == t, "start_time"]
                 en = plot_runs.loc[plot_runs["target"] == t, "end_time"]
 
-                if len(sumch > 3):
+                if len(sumch) > 0:  # Was 'len(sumch > 3)', which is the same as len(sumch) > 0.
                     plot_sumcharge_target_t[t] = [starts.iloc[0], st.iloc[0], en.iloc[0]]
                     plot_sumcharge_target_v[t] = [0, 0, sumch.iloc[0]]
                     for i in range(1, len(sumch)):
@@ -386,20 +387,22 @@ def main(argv=None):
 
             if "sum_charge_targ" in plot_runs.keys():
                 t = '8 um W'
-                fig.add_trace(
-                    go.Scatter(x=plot_sumcharge_target_t[t],
-                               y=plot_sumcharge_target_v[t],
-                               line=dict(color='#990000', width=2),
-                               name="Charge on 8 µm W"),
-                    secondary_y=True)
+                if t in plot_sumcharge_target_t:
+                    fig.add_trace(
+                        go.Scatter(x=plot_sumcharge_target_t[t],
+                                   y=plot_sumcharge_target_v[t],
+                                   line=dict(color='#990000', width=2),
+                                   name="Charge on 8 µm W"),
+                        secondary_y=True)
 
                 t = '20 um W'
-                fig.add_trace(
-                    go.Scatter(x=plot_sumcharge_target_t[t],
-                               y=plot_sumcharge_target_v[t],
-                               line=dict(color='#009940', width=3),
-                               name="Charge on 20 µm W"),
-                    secondary_y=True)
+                if t in plot_sumcharge_target_t:
+                    fig.add_trace(
+                        go.Scatter(x=plot_sumcharge_target_t[t],
+                                   y=plot_sumcharge_target_v[t],
+                                   line=dict(color='#009940', width=3),
+                                   name="Charge on 20 µm W"),
+                        secondary_y=True)
 
             proposed_charge = (ends.iloc[-1] - starts.iloc[0]).total_seconds() * 120.e-6 * 0.5
             fig.add_trace(
@@ -435,7 +438,7 @@ def main(argv=None):
                 if ends_lumi.iloc[num_runs_before_eight_week_end-1] > end_time_proposed_run:
                     print(f"Fixing at index {num_runs_before_eight_week_end} of {len(ends_lumi)} ")
                     # proposed_lumi[num_runs_before_eight_week_end] = total_proposed_luminosity
-                    ends_lumi = ends_lumi.append(ends_lumi.iloc[-1:])   # Duplicate last value
+                    ends_lumi = pd.concat([ends_lumi, ends_lumi.iloc[-1:]])   # Duplicate last value
                     ends_lumi.iloc[num_runs_before_eight_week_end] = end_time_proposed_run
                     proposed_lumi += [total_proposed_luminosity]        # Add another value at the end.
                     print(ends_lumi.iloc[-5:])
@@ -462,7 +465,7 @@ def main(argv=None):
                                secondary_y=True)
 
                 fig.update_yaxes(title_text="<b>Integrated Luminosity (1/pb)</b>",
-                                 titlefont=dict(size=22),
+                                 title_font=dict(size=22),
                                  range=[0, 1.05 * max(proposed_lumi[-1], plot_sumlumi[-1])],
                                  secondary_y=True,
                                  tickfont=dict(size=18)
@@ -510,8 +513,8 @@ def main(argv=None):
                 yanchor="top",
                 y=0.95,
                 xanchor="left",
-                x=0.40),
-            titlefont=dict(size=24),
+                x=0.40,
+                font=dict(size=24)),
             legend=dict(
                 x=0.02,
                 y=1.15,
@@ -525,7 +528,7 @@ def main(argv=None):
         # Set y-axes titles
         fig.update_yaxes(
             title_text="<b>Event rate kHz</b>",
-            titlefont=dict(size=22),
+            title_font=dict(size=22),
             secondary_y=False,
             tickfont=dict(size=18),
             range = [0, 35.]
@@ -533,7 +536,7 @@ def main(argv=None):
 
         if args.charge:
             fig.update_yaxes(title_text="<b>Accumulated Charge (mC)</b>",
-                             titlefont=dict(size=22),
+                             title_font=dict(size=22),
                              range=[0, max(proposed_charge,plot_sumcharge_v[-1])],
                              secondary_y=True,
                              tickfont=dict(size=18)
@@ -541,7 +544,7 @@ def main(argv=None):
 
         fig.update_xaxes(
             title_text="Date",
-            titlefont=dict(size=22),
+            title_font=dict(size=22),
             tickfont=dict(size=18),
         )
 
@@ -549,8 +552,8 @@ def main(argv=None):
         fig.write_image("HPSRun2021_progress.pdf", width=2048, height=900)
         fig.write_image("HPSRun2021_progress.png", width=2048, height=900)
         fig.write_html("HPSRun2021_progress.html")
-        if args.chart:
-             charts.plot(fig, filename = 'Run2021_edit', width=2048, height=900, auto_open=True)
+    #    if args.chart:
+    #         charts.plot(fig, filename = 'Run2021_edit', width=2048, height=900, auto_open=True)
         if args.live:
             fig.show(width=2048, height=900)  # width=1024,height=768
 
