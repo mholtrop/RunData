@@ -281,7 +281,8 @@ is started up by the scipt. You must have your ssh setup to do correct password-
         pd_frame = pd.read_sql(sql, self._cache_engine, parse_dates=["time"], index_col=index_col)
         return pd_frame
 
-    def get(self, channel, start, end, do_not_clean=False, run_number=None, no_cache=False, deployment=None):
+    def get(self, channel, start, end, do_not_clean=False, run_number=None, no_cache=False, deployment=None,
+            prior=False):
         """Get a series of Mya data with a myQuery call for channel, from start to end time.
         IF run_number is specified, then first look in the cache to see if the data is already there. If it is not
         then the data will be retrieved from Mya and added to the cache for that run number.
@@ -289,6 +290,8 @@ is started up by the scipt. You must have your ssh setup to do correct password-
         MYA millisecond time stamp, "value" is the requested channel value, and "time" is a Pandas timestamp.
         Usually the data will be cleaned, unless do_not_clean is set to True. Cleaning in this case means dropping
         all entries that have not-a-number values.
+        If prior is True, the last value *before* start is also returned, with its time stamp set to start. Use this
+        for slowly changing channels (e.g. positions), which may have no new entry during the requested period.
         """
         #
         # Get the value from Mya over the run period
@@ -320,6 +323,8 @@ is started up by the scipt. You must have your ssh setup to do correct password-
             't': 'event',
             'u': 'on',  # u = on - Return the values in "ms" timestamp format.
             'a': 'on'}  # a = on - Adjust the ms timestamp to the server timezone.
+        if prior:
+            params['p'] = 'on'  # p = on - Include the prior point, time stamped at the begin time.
 
         if self.debug > 3:
             print(f"Fetching channel '{channel}' from {start} to {end} for deployment {deployment}.")

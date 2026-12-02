@@ -111,3 +111,72 @@ as `1`/`0` everywhere, so that change was **not** ported (it would actually conf
 * Real data, Oct 1–3 2021 (14 runs): beam-on current 119.2–119.9 nA, consistent with the nominal 120 nA.
   Beam-on fraction 53–100%. A plot of runs 14431 and 14428 confirms that trips, beam-off periods and ramps are excluded.
   Short overshoots (~130 nA) right after beam recovery are counted as beam on; their effect is ~0.1 nA.
+
+---
+
+## New feature: SVT position versus time per run, written to CSV (2026-12-01)
+
+**Channels** (found with the epicsweb myquery channel search, `hps:svt%`):
+
+| Channel | Meaning |
+|---------|---------|
+| `hps:svt_top:motor.RBV`, `hps:svt_bot:motor.RBV` | Motor read back (stage position). |
+| `hps:svt_top:motor`, `hps:svt_bot:motor` | Motor set point. |
+| `hps:svt:top:si`, `hps:svt:bot:si` | **Silicon edge position in mm**, calculated by the IOC from the RBV: `top = 8.6242 - 0.4509*RBV`, `bot = -8.215 + 0.4227*RBV` (same as `HPSSVTStatus.py`). Updated with every RBV change. **Used for the CSV.** |
+| `hps:svt:{top,bot}:si_desired` | Requested position (mm). |
+| `hps:svt:{top,bot}:wire` | Wire position calculated from the RBV. |
+
+**`HPSRun2021.py`**
+
+* New option `-s FILE.csv` / `--svt FILE.csv`. It writes `run, time, svt_top_mm, svt_bot_mm` for every run that
+  `get_runs` selects (date range from `-f`/`-t`).
+  * For each run there is a row at the run start, a row for every change of either position, and a row at the run end.
+    Top and bottom are forward-filled onto a common time line.
+  * The time is JLab local time, the same convention as the RCDB start and end times.
+* It prints the runs where the top or bottom position changed by more than 0.05 mm (`tolerance`) during the run.
+* If `-s` is given without `-p`, `-l` or `-e`, the script stops after writing the CSV and skips the charge
+  computation. Combined with those options, it behaves as before.
+* New function `write_svt_position_csv(data, filename, runs=None, tolerance=0.05)`, also usable from ipython.
+  The channels are in the module-level dict `SVT_position_channels`.
+
+**`RunData/MyaData.py`**
+
+* `get()` has a new optional argument `prior=False`. With `prior=True`, myquery's "prior point" (`p=on`) is requested.
+  That is the last value before the start, time stamped at the start. Without it, a channel that does not change
+  during a run returns no data at all. The default is unchanged, so existing callers behave as before.
+  * Caveat: the Mya cache is keyed by channel and run. Data cached earlier *without* `prior` would be reused without
+    the start point. This only matters for the SVT channels, which no earlier code cached with these names.
+
+**Verification** (real data, Oct 1–5, 2021, 30 runs, 15325 rows, about 20 s):
+
+* No NaN values. Every run starts exactly at its RCDB start time and ends at its end time.
+* Stable runs sit at the nominal +0.502 / −0.501 mm.
+* 7 runs were flagged. 6 are short runs where the SVT moved in from or out to the parked position (8.46 / −8.09 mm).
+  In run 14471, the SVT started moving out 8 s before the run end (20:12:18–20:12:26).
+
+### Update (2026-12-02), after user testing
+
+* **Time column.** The CSV always had the full date and time, but Excel converts `2021-10-01 00:55:48.123`
+  (with milliseconds) to a date and shows it as `mm:ss.0`, so it looked like a time under one hour. The time is now
+  written as ISO 8601, `2021-10-01T00:55:48.123`, which Excel shows in full (checked in Excel).
+* **New column `t_run_s`:** seconds since the run start.
+* **New column `at_nominal`** (1/0): 1 when both top and bottom are within `SVT_nominal_tolerance` (0.05 mm) of
+  `SVT_nominal_position` (+0.5 / −0.5 mm, the 2021 physics position, used for about 770 of the run's hours).
+  Each row holds until the next row, so the `at_nominal == 1` intervals are the good data.
+* The console summary now lists, per run, the seconds and percentage of the run that were not at nominal. It
+  replaces the earlier "moved by more than 0.05 mm" list.
+* Columns: `run, time, t_run_s, svt_top_mm, svt_bot_mm, at_nominal`.
+
+### Notebook `SVT_Position_Check.ipynb` (2026-12-02)
+
+* Reads the CSV from `HPSRun2021.py -s` and plots |position − nominal| for top and bottom versus time on a log
+  scale (`LOG_Y`), with a dashed line at the tolerance.
+* The background is transparent red where the SVT is not at nominal. This is recomputed from the notebook's
+  `NOMINAL`/`TOLERANCE`.
+* The bottom axis shows the date and time; the top axis shows the run numbers at the run starts, with grid lines.
+* It also prints a table of the runs that were off nominal (seconds and %).
+* Writes `SVT_position_deviation.html` and shows it in the notebook. A small script in that file re-labels the run
+  axis after zoom or pan, with at most `MAX_RUN_LABELS` labels. The run ticks are date strings, because plotly does
+  not draw numeric (ms) tick values on a zoomed date axis.
+* Tested on the full `PhysRun2021_SVT.csv` (350 runs, 78518 rows, tolerance 0.01 mm: 57 runs off nominal), with
+  screenshots at full range, 1 week and 2.5 hours.

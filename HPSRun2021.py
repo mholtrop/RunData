@@ -196,6 +196,91 @@ def setup_plot_structures(data):
     return plot_runs, starts, ends, calib_runs, c_starts, c_ends, plot_runs_1pass, starts_1pass, ends_1pass
 
 
+# Mya channels for the SVT position. These are calc records in the HPS IOC that convert the motor read back
+# (hps:svt_top:motor.RBV, hps:svt_bot:motor.RBV) into the position of the silicon edge in mm:
+#   top = 8.6242 - 0.4509 * top_motor.RBV,    bot = -8.215 + 0.4227 * bot_motor.RBV
+SVT_position_channels = {'svt_top_mm': 'hps:svt:top:si', 'svt_bot_mm': 'hps:svt:bot:si'}
+# Nominal (physics) position of the SVT for the 2021 run, and the tolerance for being "at nominal", all in mm.
+SVT_nominal_position = {'svt_top_mm': 0.5, 'svt_bot_mm': -0.5}
+SVT_nominal_tolerance = 0.01
+
+
+def write_svt_position_csv(data, filename, runs=None, tolerance=SVT_nominal_tolerance):
+    """Write the SVT top and bottom position versus time for each run to a CSV file.
+    Columns:
+       run         - run number
+       time        - absolute JLab local time (same convention as the RCDB start_time/end_time), written as
+                     ISO 8601 "2021-10-01T01:03:42.848", so that Excel shows it in full as text.
+       t_run_s     - seconds since the start of the run.
+       svt_top_mm, svt_bot_mm - position of the top and bottom silicon edge [mm].
+       at_nominal  - 1 if both top and bottom are within 'tolerance' mm of SVT_nominal_position, else 0.
+    For each run, the first row is the position at the start of the run, followed by a row for every change of
+    either the top or bottom position during the run, and a last row with the position at the end of the run.
+    Each row is valid until the next row (step function), so the periods with at_nominal == 1 are the good data.
+    Runs that were not at nominal for the whole run are listed at the end.
+    Returns the DataFrame that was written."""
+    if runs is None:
+        runs = data.All_Runs.index
+
+    frames = []
+    off_nominal = []
+    for run in runs:
+        start = data.All_Runs.loc[run, 'start_time']
+        end = data.All_Runs.loc[run, 'end_time']
+        if pd.isna(start) or pd.isna(end):
+            print(f"Run {run} has no start or end time, skipped.")
+            continue
+        merged = None
+        for col, channel in SVT_position_channels.items():
+            mdat = data.Mya.get(channel, start, end, run_number=run, prior=True)
+            mdat = mdat[['ms', 'value']].rename(columns={'value': col})
+            merged = mdat if merged is None else pd.merge_ordered(merged, mdat, on='ms', fill_method='ffill')
+        merged = merged.drop_duplicates(subset='ms', keep='last').reset_index(drop=True)
+        # Mya "ms" is the server wall-clock time stored as if it were UTC, so convert the run start/end the same way.
+        start_ms = pd.Timestamp(start).value // 1_000_000
+        end_ms = pd.Timestamp(end).value // 1_000_000
+        merged = merged.loc[merged.ms <= end_ms]
+        if len(merged) == 0:
+            print(f"Run {run} has no SVT position data, skipped.")
+            continue
+        last = merged.iloc[-1:].copy()
+        last['ms'] = end_ms
+        merged = pd.concat([merged, last], ignore_index=True)    # Close the run with the values at the end.
+        merged = merged.drop_duplicates(subset='ms', keep='last').reset_index(drop=True)  # Mya may have an end point.
+        merged.insert(0, 'run', run)
+        merged.insert(2, 't_run_s', (merged.ms - start_ms) / 1000.)
+        nominal = np.ones(len(merged), dtype=bool)
+        for col, nom in SVT_nominal_position.items():
+            nominal &= (merged[col] - nom).abs().to_numpy() <= tolerance
+        merged['at_nominal'] = nominal.astype(int)
+        frames.append(merged)
+
+        # Time not at nominal: each row is valid until the next row.
+        duration = np.diff(merged.ms.to_numpy()) / 1000.
+        t_off = duration[~nominal[:-1]].sum()
+        if t_off > 0 or not nominal[-1]:
+            off_nominal.append((run, t_off, (end_ms - start_ms) / 1000.))
+
+    if len(frames) == 0:
+        print("No SVT position data found, no CSV file written.")
+        return None
+
+    out = pd.concat(frames, ignore_index=True)
+    out.insert(1, 'time', pd.to_datetime(out.ms, unit='ms').dt.strftime('%Y-%m-%dT%H:%M:%S.%f').str[:-3])
+    out = out.drop(columns='ms')
+    out.to_csv(filename, index=False, float_format='%.4f')
+    print(f"Wrote SVT position for {len(frames)} runs ({len(out)} rows) to {filename}")
+    nom_str = ", ".join(f"{k} = {v}" for k, v in SVT_nominal_position.items())
+    if len(off_nominal):
+        print(f"Runs where the SVT was not at nominal ({nom_str}, +/- {tolerance} mm) for part or all of the run:")
+        print("   run   off-nominal[s]   run length[s]   off-nominal[%]")
+        for run, t_off, t_run in off_nominal:
+            print(f"  {run:5d}  {t_off:14.1f}  {t_run:14.1f}  {100 * t_off / t_run if t_run > 0 else 100:14.1f}")
+    else:
+        print(f"The SVT was at nominal ({nom_str}, +/- {tolerance} mm) for all of these runs.")
+    return out
+
+
 def main(argv=None):
     import argparse
     global args
@@ -221,6 +306,8 @@ def main(argv=None):
 #    parser.add_argument('-C', '--chart', action="store_true", help="Put plot on plotly charts website.")
     parser.add_argument('-f', '--date_from', type=str, help="Plot from date, eg '2021,07,03' ", default=None)
     parser.add_argument('-t', '--date_to', type=str, help="Plot to date, eg '2022,11,22' ", default=None)
+    parser.add_argument('-s', '--svt', type=str, metavar="FILE.csv", default=None,
+                        help="Write the SVT position versus time for each run to a CSV file.")
 
     args = parser.parse_args(argv[1:])
 
@@ -242,6 +329,11 @@ def main(argv=None):
     data.debug = args.debug
 
     setup_rundata_structures(data, args.date_from, args.date_to)
+
+    if args.svt is not None:
+        write_svt_position_csv(data, args.svt)
+        if not (args.plot or args.live or args.excel):
+            return 0   # Nothing else was requested, skip the charge computation.
 
     plot_runs, starts, ends, calib_runs, c_starts, c_ends, plot_runs_1pass, starts_1pass, ends_1pass = \
         setup_plot_structures(data)
